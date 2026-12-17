@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.6（2026-12-17）
+
+- **macOS 桌面端自动读取补全（issue #2 复测，calonye）**：0.2.4 的中文目录候选没解决他的问题——其数据目录就是 `~/Library/Application Support/com.bohrium.scix`（App 设置页可见），但 Windows 形状的 `.cookies` / `EBWebView` 都不存在：macOS 的 Tauri 用 WKWebView，凭据散在子目录的二进制存储文件（WebKit / HTTPStorages / LevelDB / SQLite）里，路径无法枚举固定。修复=每个候选目录在原有两步读取之后追加**受限全树字节扫描**兜底：深度 ≤2、只挑存储类扩展名（LevelDB / SQLite / binarycookies / json / txt 等）、单文件 ≤32MB、跳过符号链接，正则限定 JWT 字符集，抠出的凭据仍过 `jwtIdentity` 过期校验。
+- **dsflash-high 图片输入（issue #8，jizni 实锤）**：上游目录没标图但实测可用（手动配置后识图正常）。静态表补 `image: true`，且 `mergeCatalog` 的图片改为取 OR——上游目录漏标时保留静态表的可用能力（误标多余的图片能力只影响开关显示，反向漏标会砍掉真实能力，故只加不减）。
+- **封号 403 文案（issue #9）**：2026-12-17 玻尔批量封号（网页端/客户端同样 403，官方确认并称误封可申诉），`account is not active` 的 403 现在明确提示「账号被玻尔禁用，与插件无关，可到官方渠道申诉」，不再误导向「触发风控」。
+
 ## 0.2.5（2026-12-16）
 
 - **解除 execution context 400 阻断**：按桌面端 Sigma 协议为每次 chat 请求生成 `x-scix-execution`（base64url 的无签名 JSON 信封：`scenario:"local_agent"`、按账号稳定 `storeId`、每次唯一 `callId`/`runId`/`sessionId`、`purpose:"agent"`，`callId` 为上游幂等键不得复用），并携带 `x-scix-runtime: scix_local` 与 W3C `traceparent`；不再发送 `X-Bohrium-Platform: web` 占位头与自定义 UA。2026-12-16 用真实登录态真机验证：`dsflash-high` 非流式返回 HTTP 200 / `pong`。

@@ -125,7 +125,7 @@ test("fetchModelCatalog 缓存命中不发请求", async () => {
 test("catalogToProviderModels 图像模型带 modalities", () => {
   const cat = catalogToProviderModels(FALLBACK_MODELS)
   assert.deepEqual(cat["glm-5.3f"].modalities.input, ["text", "image"])
-  assert.equal(cat["dsflash-high"].modalities, undefined)
+  assert.equal(cat["dspro-high"].modalities, undefined) // 唯一未标图的模型
 })
 
 test("catalogToProviderModels 保留 base 展开的用户配置", () => {
@@ -388,4 +388,106 @@ test("SCIX_DATA_DIRS 含 macOS 中文名候选（国内版桌面端）", async (
   const { SCIX_DATA_DIRS } = await import("../lib/credentials.mjs")
   assert.ok(SCIX_DATA_DIRS.some((d) => d.endsWith("玻尔·科学空间")), `应有中文名候选：${SCIX_DATA_DIRS.join(", ")}`)
   assert.ok(SCIX_DATA_DIRS.some((d) => d.endsWith("com.bohrium.scix")))
+})
+
+// ---- 全树字节扫描兜底（issue #2 复测实锤：macOS 目录名对了仍读不到——
+// WKWebView 存储形状与 Windows WebView2 不同，凭据散在子目录二进制文件里）----
+test("scanDirForJwt 从二进制存储文件里抠出 JWT（模拟 macOS WKWebView 布局）", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  const { _internal } = await import("../lib/credentials.mjs")
+  const root = mkdtempSync(join(tmpdir(), "bohr-scan-"))
+  try {
+    // macOS WKWebView 形状：没有 .cookies / EBWebView，JWT 在深层二进制里
+    const blobDir = join(root, "WebKit", "LocalStorage")
+    mkdirSync(blobDir, { recursive: true })
+    const junk = Buffer.alloc(512, 0x00)
+    const token = Buffer.from(`\x01\x02scix-auth-token:prod\x00${goodJwt}\x00tail`, "latin1")
+    writeFileSync(join(blobDir, "LocalStorage.sqlite-wal"), Buffer.concat([junk, token, junk]))
+    // 深度超限（depth 3）不扫
+    const deepDir = join(root, "a", "b", "c")
+    mkdirSync(deepDir, { recursive: true })
+    writeFileSync(join(deepDir, "deep.log"), Buffer.from(goodJwt, "latin1"))
+    // 非存储扩展名不扫
+    writeFileSync(join(root, "ignore.bin"), Buffer.from(goodJwt, "latin1"))
+    // 超大文件跳过
+    writeFileSync(join(root, "huge.log"), Buffer.alloc(33 * 1024 * 1024))
+
+    const found = _internal.scanDirForJwt(root)
+    assert.equal(found, goodJwt, "应从 wal 二进制里抠出唯一合法 JWT")
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("readDesktopJwt 全树扫描兜底：真实路径注入（SCIX_DATA_DIRS 首候选命中）", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  const real = await import("../lib/credentials.mjs")
+  // 用临时目录伪造数据目录，monkeypatch SCIX_DATA_DIRS（模块内 const 数组，改内容不改引用）
+  const root = mkdtempSync(join(tmpdir(), "bohr-scan2-"))
+  const origDirs = real.SCIX_DATA_DIRS.splice(0, real.SCIX_DATA_DIRS.length, root)
+  try {
+    const blobDir = join(root, "WebKit", "NetworkCache")
+    mkdirSync(blobDir, { recursive: true })
+    writeFileSync(
+      join(blobDir, "bohr-cache.log"),
+      Buffer.from(`prefix\x00brmToken=${goodJwt}; path=/\x00suffix`, "latin1"),
+    )
+    const found = real.readDesktopJwt()
+    assert.equal(found.ok, true, `应通过字节扫描命中：${JSON.stringify(found)}`)
+    assert.equal(found.jwt, goodJwt)
+    assert.equal(found.source, "scan")
+    assert.equal(found.identity.userId, 1234567)
+  } finally {
+    real.SCIX_DATA_DIRS.splice(0, real.SCIX_DATA_DIRS.length, ...origDirs)
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("readDesktopJwt 目录存在但无凭据时报 not-signed-in 而非误报", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  const real = await import("../lib/credentials.mjs")
+  const root = mkdtempSync(join(tmpdir(), "bohr-empty-"))
+  const origDirs = real.SCIX_DATA_DIRS.splice(0, real.SCIX_DATA_DIRS.length, root)
+  try {
+    const found = real.readDesktopJwt()
+    assert.equal(found.ok, false)
+    assert.equal(found.reason, "not-signed-in")
+  } finally {
+    real.SCIX_DATA_DIRS.splice(0, real.SCIX_DATA_DIRS.length, ...origDirs)
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+// ---- issue #8：dsflash-hight 实测带图（上游目录漏标，静态表补上）----
+test("dsflash-high 标记图片输入（issue #8 实锤）", () => {
+  const cat = catalogToProviderModels(FALLBACK_MODELS)
+  assert.equal(cat["dsflash-high"].attachment, true)
+  assert.deepEqual(cat["dsflash-high"].modalities.input, ["text", "image"])
+})
+
+test("mergeCatalog 图片取 OR：上游漏标不丢静态能力", async () => {
+  const { mergeCatalog } = await import("../lib/catalog.mjs")
+  const live = new Map([
+    // 上游目录漏标 dsflash 的图（issue #8 场景）→ 保留静态 true
+    ["dsflash-high", { context: 1_000_000, multiplier: 0.11, image: false, efforts: ["low", "high", "max"] }],
+  ])
+  const merged = mergeCatalog(live)
+  assert.equal(merged.find((m) => m.id === "dsflash-high").image, true)
+})
+
+// ---- issue #9：403 account is not active = 封号，文案指明与插件无关 ----
+test("describeUpstreamError 对封号 403 给专属文案", () => {
+  const msg = describeUpstreamError(403, '{"error":{"message":"account is not active"}}')
+  assert.ok(msg.includes("禁用"), `应说明账号被禁用：${msg}`)
+  assert.ok(msg.includes("申诉"))
+  // 普通风控 403 保持原文案
+  const other = describeUpstreamError(403, '{"error":{"message":"forbidden"}}')
+  assert.ok(other.includes("风控"))
+  assert.ok(!other.includes("禁用"))
 })

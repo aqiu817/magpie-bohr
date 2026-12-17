@@ -12,7 +12,7 @@ The Bohrium desktop app (SciMaster research assistant) calls its models through 
 
 | Method | When | How |
 |---|---|---|
-| **Bohrium desktop app (recommended)** | This machine has the Bohrium SciX desktop app (Windows / macOS) and it is signed in | The plugin reads the brmToken from the app's local credentials — zero steps |
+| **Bohrium desktop app (recommended)** | This machine has the Bohrium SciX desktop app (Windows / macOS) and it is signed in | The plugin reads the brmToken from the app's local credentials — zero steps (macOS: Chinese/English dir names plus a WebKit storage scan fallback) |
 | **Browser sign-in** | No desktop app | The plugin serves a local guide page → you sign in at bohrium.com → copy the Cookie request header from DevTools and paste it back on the page |
 | **Paste brmToken** | Fallback | Paste the JWT, or the whole Cookie request header line |
 
